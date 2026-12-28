@@ -11,34 +11,34 @@ const {
   AI_MODEL,
   PORT = 3000,
   GRAPH_API_VERSION = "v26.0",
-  SYSTEM_PROMPT =
-    "Sen XNV Esports takımının Instagram yapay zeka asistanısın. Türkçe, samimi, kısa ve profesyonel cevap ver. Bilmediğin bilgileri uydurma. Gerektiğinde kullanıcıya takım hakkında bilgi almak için iletişim kurmasını söyle. Bir yapay zeka asistanı olduğunu gizleme."
+  AI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  SYSTEM_PROMPT = "Sen XNV Esports takımının Instagram asistanısın. Türkçe, samimi, kısa ve doğal cevap ver. XNV hakkında bilmediğin bilgileri uydurma."
 } = process.env;
 
 const app = express();
 
 app.use(express.json({
   verify: (req, res, buf) => {
-    req.rawBody = Buffer.from(buf);
+    req.rawBody = buf;
   }
 }));
 
+const history = new Map();
+const seen = new Set();
+
+const token = (IG_TOKEN || "").trim().replace(/^Bearer\s+/i, "");
+
 app.get("/", (req, res) => {
-  res.send("XNV AI is running!");
+  res.send("XNV AI is running");
 });
 
-app.get("/health", (req, res) => {
-  res.json({ status: "ok", name: "XNV AI" });
-});
-
-// Meta webhook doğrulaması
+// Meta webhook doğrulama
 app.get("/webhook", (req, res) => {
-  const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
-
-  if (mode === "subscribe" && token === VERIFY_TOKEN) {
-    return res.status(200).send(challenge);
+  if (
+    req.query["hub.mode"] === "subscribe" &&
+    req.query["hub.verify_token"] === VERIFY_TOKEN
+  ) {
+    return res.status(200).send(req.query["hub.challenge"]);
   }
 
   return res.sendStatus(403);
@@ -48,9 +48,6 @@ app.get("/webhook", (req, res) => {
 function validSignature(req) {
   if (!APP_SECRET || !req.rawBody) return false;
 
-  const signature =
-    req.get("x-hub-signature-256") || "";
-
   const expected =
     "sha256=" +
     crypto
@@ -58,61 +55,74 @@ function validSignature(req) {
       .update(req.rawBody)
       .digest("hex");
 
-  const a = Buffer.from(signature);
-  const b = Buffer.from(expected);
+  const received = req.get("x-hub-signature-256") || "";
 
-  return (
-    a.length === b.length &&
-    crypto.timingSafeEqual(a, b)
-  );
+  const a = Buffer.from(expected);
+  const b = Buffer.from(received);
+
+  return a.length === b.length &&
+    crypto.timingSafeEqual(a, b);
 }
 
-const history = new Map();
-const seen = new Set();
+// Gemini
+async function askAI(userId, message) {
+  const oldHistory = history.get(userId) || [];
 
-async function askAI(messages) {
-  if (!AI_KEY || !AI_MODEL) {
-    throw new Error("AI_KEY veya AI_MODEL eksik");
-  }
-
-  const response = await fetch(
-    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+  const messages = [
     {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${AI_KEY}`
-      },
-      body: JSON.stringify({
-        model: AI_MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          ...messages
-        ]
-      })
+      role: "system",
+      content: SYSTEM_PROMPT
+    },
+    ...oldHistory,
+    {
+      role: "user",
+      content: message
     }
-  );
+  ];
 
-  const data = await response.json();
+  const response = await fetch(AI_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${AI_KEY}`
+    },
+    body: JSON.stringify({
+      model: AI_MODEL,
+      messages
+    })
+  });
 
   if (!response.ok) {
     throw new Error(
-      `Gemini ${response.status}: ${JSON.stringify(data)}`
+      `Gemini ${response.status}: ${await response.text()}`
     );
   }
 
+  const data = await response.json();
+
   const answer = data.choices?.[0]?.message?.content;
 
-  if (!answer || typeof answer !== "string") {
-    throw new Error("Gemini boş cevap döndürdü");
+  if (!answer) {
+    throw new Error("Gemini boş cevap döndürdü.");
   }
 
-  return answer.trim();
+  history.set(userId, [
+    ...oldHistory,
+    { role: "user", content: message },
+    { role: "assistant", content: answer }
+  ].slice(-10));
+
+  return answer;
 }
 
-async function sendDM(recipientId, message) {
-  if (!IG_TOKEN || !IG_USER_ID) {
-    throw new Error("Instagram token veya User ID eksik");
+// Instagram'a DM gönder
+async function sendDM(userId, message) {
+  if (!token) {
+    throw new Error("IG_TOKEN eksik.");
+  }
+
+  if (!IG_USER_ID) {
+    throw new Error("IG_USER_ID eksik.");
   }
 
   const url =
@@ -121,39 +131,37 @@ async function sendDM(recipientId, message) {
   const response = await fetch(url, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${IG_TOKEN}`,
+      "Authorization": `Bearer ${token}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      recipient: { id: recipientId },
-      message: { text: message.slice(0, 1000) }
+      recipient: {
+        id: userId
+      },
+      message: {
+        text: message.slice(0, 1000)
+      }
     })
   });
 
-  const data = await response.json();
+  const result = await response.text();
 
   if (!response.ok) {
-    throw new Error(
-      `Instagram ${response.status}: ${JSON.stringify(data)}`
-    );
+    throw new Error(`Instagram ${response.status}: ${result}`);
   }
 
-  return data;
+  console.log("Instagram mesajı gönderildi.");
 }
 
+// Gelen mesajı işle
 async function handleMessage(event) {
   const msg = event.message;
 
-  if (
-    !msg ||
-    msg.is_echo ||
-    !msg.text ||
-    !msg.mid ||
-    !event.sender?.id ||
-    seen.has(msg.mid)
-  ) {
+  if (!msg || msg.is_echo || !msg.text || !msg.mid) {
     return;
   }
+
+  if (seen.has(msg.mid)) return;
 
   seen.add(msg.mid);
 
@@ -161,29 +169,24 @@ async function handleMessage(event) {
     seen.delete(seen.values().next().value);
   }
 
-  const userId = event.sender.id;
+  const userId = event.sender?.id;
 
-  const chat = [
-    ...(history.get(userId) || []),
-    { role: "user", content: msg.text }
-  ].slice(-10);
+  if (!userId) {
+    console.log("Gönderen kullanıcı ID bulunamadı.");
+    return;
+  }
 
-  const answer = await askAI(chat);
+  console.log("Yeni Instagram mesajı alındı.");
+
+  const answer = await askAI(userId, msg.text);
 
   await sendDM(userId, answer);
-
-  history.set(userId, [
-    ...chat,
-    { role: "assistant", content: answer }
-  ].slice(-10));
-
-  console.log("XNV AI cevap gönderdi.");
 }
 
-// Instagram webhook
+// Webhook mesajları
 app.post("/webhook", (req, res) => {
   if (!validSignature(req)) {
-    console.error("Webhook imza kontrolü başarısız");
+    console.log("Webhook imza kontrolü başarısız.");
     return res.sendStatus(401);
   }
 
@@ -199,5 +202,5 @@ app.post("/webhook", (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`XNV AI port ${PORT} üzerinde çalışıyor`);
+  console.log(`XNV AI running on port ${PORT}`);
 });
