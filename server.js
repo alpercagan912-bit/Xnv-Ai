@@ -126,7 +126,7 @@ async function sendDM(userId, message) {
   }
 
   const url =
-    `https://graph.instagram.com/${GRAPH_API_VERSION}/${IG_USER_ID}/messages`;
+    `https://graph.facebook.com/${GRAPH_API_VERSION}/${IG_USER_ID}/messages`;
 
   const response = await fetch(url, {
     method: "POST",
