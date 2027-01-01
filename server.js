@@ -1,4 +1,5 @@
 
+
 const express = require("express");
 const crypto = require("crypto");
 
@@ -26,6 +27,7 @@ const token = (IG_TOKEN || "").trim().replace(/^Bearer\s+/i, "");
 
 const history = new Map();
 const seen = new Set();
+const handledComments = new Set();
 
 const SYSTEM_PROMPT = `
 Sen XNV Esports'un resmi Instagram yapay zeka asistanısın.
@@ -180,7 +182,95 @@ async function sendDM(userId, message) {
   console.log("Instagram mesajı gönderildi.");
 }
 
-// Gelen mesajı işle
+// Başvuru kelimeleri
+const APPLICATION_WORDS = [
+  "başvuru",
+  "basvuru",
+  "oyuncu",
+  "takıma katıl",
+  "takima katil",
+  "katılmak istiyorum",
+  "katilmak istiyorum",
+  "tryout",
+  "deneme maçı",
+  "deneme maci"
+];
+
+// Yorum başvuru içeriyor mu?
+function isApplicationComment(text) {
+  const normalized = (text || "").toLocaleLowerCase("tr-TR");
+
+  return APPLICATION_WORDS.some(word =>
+    normalized.includes(word)
+  );
+}
+
+// Yorum sahibine özel DM gönder
+async function sendCommentPrivateReply(commentId) {
+  if (!token) throw new Error("IG_TOKEN eksik.");
+  if (!IG_USER_ID) throw new Error("IG_USER_ID eksik.");
+
+  const url =
+    `https://graph.facebook.com/${GRAPH_API_VERSION}/${IG_USER_ID}/messages`;
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      recipient: {
+        comment_id: commentId
+      },
+      message: {
+        text:
+          "Selam! XNV Esports'a katılmak istediğin için teşekkürler. Başvuru sürecimiz hakkında bilgi almak için bu mesaja cevap verebilirsin. Hangi oyunda başvurmak istiyorsun?"
+      }
+    })
+  });
+
+  const result = await response.text();
+
+  if (!response.ok) {
+    throw new Error(
+      `Yorum DM hatası ${response.status}: ${result}`
+    );
+  }
+
+  console.log("Yorum sahibine özel başvuru mesajı gönderildi.");
+}
+
+// Gelen yorumu işle
+async function handleComment(value) {
+  const commentId = value?.id;
+  const commentText = value?.text || "";
+
+  if (!commentId || !commentText) return;
+
+  // XNV'nin kendi yorumlarını işleme
+  if (value.from?.id === IG_USER_ID) return;
+
+  // Başvuru kelimesi yoksa işlem yapma
+  if (!isApplicationComment(commentText)) return;
+
+  // Aynı yoruma tekrar mesaj gönderme
+  if (handledComments.has(commentId)) return;
+
+  handledComments.add(commentId);
+
+  try {
+    console.log("Başvuru yorumu algılandı.");
+
+    await sendCommentPrivateReply(commentId);
+
+  } catch (error) {
+    handledComments.delete(commentId);
+    console.error("Yorum işleme hatası:", error.message);
+  }
+}
+
+// Gelen DM mesajını işle
 async function handleMessage(event) {
   const msg = event.message;
 
@@ -217,14 +307,27 @@ app.post("/webhook", (req, res) => {
   res.sendStatus(200);
 
   for (const entry of req.body.entry || []) {
+
+    // Normal Instagram DM olayları
     for (const event of entry.messaging || []) {
       handleMessage(event).catch(error => {
         console.error("Mesaj hatası:", error.message);
       });
+    }
+
+    // Instagram yorum olayları
+    for (const change of entry.changes || []) {
+      if (change.field === "comments") {
+        handleComment(change.value).catch(error => {
+          console.error("Yorum hatası:", error.message);
+        });
+      }
     }
   }
 });
 
 app.listen(PORT, () => {
   console.log(`XNV AI running on port ${PORT}`);
+});
+
 });
