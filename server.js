@@ -297,14 +297,17 @@ async function handleMessage(event) {
   await sendDM(userId, answer);
 }
 
+
 // Webhook
 app.post("/webhook", (req, res) => {
   if (!validSignature(req)) {
-    
+    console.log("Webhook imza kontrolü başarısız.");
+    return res.sendStatus(401);
+  }
+
   res.sendStatus(200);
 
   for (const entry of req.body.entry || []) {
-
     // Normal Instagram DM olayları
     for (const event of entry.messaging || []) {
       handleMessage(event).catch(error => {
