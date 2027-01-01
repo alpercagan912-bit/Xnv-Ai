@@ -300,10 +300,7 @@ async function handleMessage(event) {
 // Webhook
 app.post("/webhook", (req, res) => {
   if (!validSignature(req)) {
-    console.log("Webhook imza kontrolü başarısız.");
-    return res.sendStatus(401);
-  }
-
+    
   res.sendStatus(200);
 
   for (const entry of req.body.entry || []) {
@@ -328,6 +325,4 @@ app.post("/webhook", (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`XNV AI running on port ${PORT}`);
-});
-
 });
