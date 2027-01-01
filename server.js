@@ -1,5 +1,4 @@
 
-
 const express = require("express");
 const crypto = require("crypto");
 
@@ -179,7 +178,34 @@ async function sendDM(userId, message) {
     throw new Error(`Instagram ${response.status}: ${result}`);
   }
 
-  console.log("Instagram mesajı gönderildi.");
+  console.log("Instagram DM gönderildi.");
+}
+
+// Gelen DM mesajını işle
+async function handleMessage(event) {
+  const msg = event.message;
+
+  if (!msg || msg.is_echo || !msg.text || !msg.mid) {
+    return;
+  }
+
+  if (seen.has(msg.mid)) return;
+
+  seen.add(msg.mid);
+
+  if (seen.size > 1000) {
+    seen.delete(seen.values().next().value);
+  }
+
+  const userId = event.sender?.id;
+
+  if (!userId) return;
+
+  console.log("Yeni Instagram mesajı alındı.");
+
+  const answer = await askAI(userId, msg.text);
+
+  await sendDM(userId, answer);
 }
 
 // Başvuru kelimeleri
@@ -233,12 +259,38 @@ async function sendCommentPrivateReply(commentId) {
   const result = await response.text();
 
   if (!response.ok) {
-    throw new Error(
-      `Yorum DM hatası ${response.status}: ${result}`
-    );
+    throw new Error(`Özel DM hatası ${response.status}: ${result}`);
   }
 
-  console.log("Yorum sahibine özel başvuru mesajı gönderildi.");
+  console.log("Yorum sahibine özel DM gönderildi.");
+}
+
+// Herkese açık yorum yanıtı
+async function sendPublicCommentReply(commentId) {
+  if (!token) throw new Error("IG_TOKEN eksik.");
+
+  const url =
+    `https://graph.facebook.com/${GRAPH_API_VERSION}/${commentId}/replies`;
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      message:
+        "XNV Esports'a gösterdiğin ilgi için teşekkürler! Başvuru detayları için DM kutunu kontrol et."
+    })
+  });
+
+  const result = await response.text();
+
+  if (!response.ok) {
+    throw new Error(`Herkese açık yanıt hatası ${response.status}: ${result}`);
+  }
+
+  console.log("Yoruma herkese açık yanıt gönderildi.");
 }
 
 // Gelen yorumu işle
@@ -248,55 +300,28 @@ async function handleComment(value) {
 
   if (!commentId || !commentText) return;
 
-  // XNV'nin kendi yorumlarını işleme
   if (value.from?.id === IG_USER_ID) return;
 
-  // Başvuru kelimesi yoksa işlem yapma
   if (!isApplicationComment(commentText)) return;
 
-  // Aynı yoruma tekrar mesaj gönderme
   if (handledComments.has(commentId)) return;
 
   handledComments.add(commentId);
 
+  console.log("Başvuru yorumu algılandı.");
+
   try {
-    console.log("Başvuru yorumu algılandı.");
-
-    await sendCommentPrivateReply(commentId);
-
+    await sendPublicCommentReply(commentId);
   } catch (error) {
-    handledComments.delete(commentId);
-    console.error("Yorum işleme hatası:", error.message);
+    console.error("Herkese açık yanıt hatası:", error.message);
+  }
+
+  try {
+    await sendCommentPrivateReply(commentId);
+  } catch (error) {
+    console.error("Özel DM hatası:", error.message);
   }
 }
-
-// Gelen DM mesajını işle
-async function handleMessage(event) {
-  const msg = event.message;
-
-  if (!msg || msg.is_echo || !msg.text || !msg.mid) {
-    return;
-  }
-
-  if (seen.has(msg.mid)) return;
-
-  seen.add(msg.mid);
-
-  if (seen.size > 1000) {
-    seen.delete(seen.values().next().value);
-  }
-
-  const userId = event.sender?.id;
-
-  if (!userId) return;
-
-  console.log("Yeni Instagram mesajı alındı.");
-
-  const answer = await askAI(userId, msg.text);
-
-  await sendDM(userId, answer);
-}
-
 
 // Webhook
 app.post("/webhook", (req, res) => {
@@ -308,6 +333,7 @@ app.post("/webhook", (req, res) => {
   res.sendStatus(200);
 
   for (const entry of req.body.entry || []) {
+
     // Normal Instagram DM olayları
     for (const event of entry.messaging || []) {
       handleMessage(event).catch(error => {
